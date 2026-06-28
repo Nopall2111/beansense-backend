@@ -1,0 +1,47 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: auth-service
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:3306/beansense
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+
+    show-sql: true
+
+    properties:
+      hibernate:
+        format_sql: true
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://${EUREKA_HOST:localhost}:8761/eureka
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+# Konfigurasi JWT — secret ini HARUS sama dengan yang dipakai
+# di web-service untuk validasi token (lihat catatan di JwtUtil.java).
+# Ganti dengan secret yang lebih aman saat deploy production.
+jwt:
+  secret: beansense-rahasia-jwt-kopi-sensor-iot-2026-jangan-disebar
+  expiration: 86400000 # 24 jam (dalam milidetik)

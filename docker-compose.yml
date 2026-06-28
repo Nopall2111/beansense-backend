@@ -1,0 +1,318 @@
+version: "3.9"
+
+networks:
+  beansense-net:
+    driver: bridge
+
+volumes:
+  mysql-data:
+  prometheus-data:
+  grafana-data:
+  es-data:
+
+services:
+  # ============================================================
+  # DATABASE
+  # ============================================================
+  mysql:
+    image: mysql:8.0
+    container_name: mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ""
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_DATABASE: beansense
+      TZ: Asia/Jakarta
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./mysql:/docker-entrypoint-initdb.d
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ============================================================
+  # CORE MICROSERVICES
+  # ============================================================
+  eureka:
+    build: ./eureka
+    container_name: eureka
+    restart: unless-stopped
+    environment:
+      JAVA_OPTS: "-Xms96m -Xmx192m"
+    ports:
+      - "8761:8761"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    restart: unless-stopped
+    depends_on:
+      - eureka
+    environment:
+      EUREKA_HOST: eureka
+      AUTH_SERVICE_HOST: auth-service
+      SENSOR_WARNA_HOST: sensor-warna-service
+      SENSOR_BERAT_HOST: sensor-berat-service
+      LOGSTASH_HOST: logstash
+      TZ: Asia/Jakarta
+      JAVA_OPTS: "-Xms128m -Xmx256m"
+    ports:
+      - "9000:9000"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 320m
+
+  auth-service:
+    build: ./auth-service
+    container_name: auth-service
+    restart: unless-stopped
+    depends_on:
+      eureka:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+    environment:
+      EUREKA_HOST: eureka
+      DB_HOST: mysql
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      LOGSTASH_HOST: logstash
+      TZ: Asia/Jakarta
+      JAVA_OPTS: "-Xms128m -Xmx320m"
+    ports:
+      - "8082:8082"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+
+  sensor-warna-service:
+    build: ./sensor-warna-service
+    container_name: sensor-warna-service
+    restart: unless-stopped
+    depends_on:
+      eureka:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+    environment:
+      EUREKA_HOST: eureka
+      DB_HOST: mysql
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      LOGSTASH_HOST: logstash
+      TZ: Asia/Jakarta
+      JAVA_OPTS: "-Xms128m -Xmx256m"
+    ports:
+      - "8083:8083"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 320m
+
+  sensor-berat-service:
+    build: ./sensor-berat-service
+    container_name: sensor-berat-service
+    restart: unless-stopped
+    depends_on:
+      eureka:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+    environment:
+      EUREKA_HOST: eureka
+      DB_HOST: mysql
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      LOGSTASH_HOST: logstash
+      TZ: Asia/Jakarta
+      JAVA_OPTS: "-Xms128m -Xmx256m"
+    ports:
+      - "8085:8085"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 320m
+
+  notification-service:
+    build: ./notification-service
+    container_name: notification-service
+    restart: unless-stopped
+    depends_on:
+      - eureka
+    environment:
+      EUREKA_HOST: eureka
+      MAIL_HOST: ${MAIL_HOST:-smtp.example.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME:-noreply@beansense.local}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@beansense.local}
+      TZ: Asia/Jakarta
+      JAVA_OPTS: "-Xms96m -Xmx192m"
+    ports:
+      - "8086:8086"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  nginx:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    container_name: nginx
+    restart: unless-stopped
+    depends_on:
+      - api-gateway
+    environment:
+      TZ: Asia/Jakarta
+    ports:
+      - "8080:80"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ============================================================
+  # MONITORING — METRICS (Prometheus + Grafana)
+  # ============================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+  # ============================================================
+  # MONITORING — LOGS (ELK: Elasticsearch + Logstash + Kibana)
+  # ============================================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms256m -Xmx256m"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\"' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.15.3
+    container_name: logstash
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/elk/logstash/pipeline:/usr/share/logstash/pipeline:ro
+      - ./monitoring/elk/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+    environment:
+      - "LS_JAVA_OPTS=-Xms128m -Xmx256m"
+    ports:
+      - "5000:5000"
+      - "9600:9600"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 320m
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.3
+    container_name: kibana
+    restart: unless-stopped
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - beansense-net
+    deploy:
+      resources:
+        limits:
+          memory: 256m
